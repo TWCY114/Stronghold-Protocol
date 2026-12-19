@@ -10,9 +10,13 @@
 //                           settles after a rotation (iOS reports the old size for a few frames) so the field view and
 //                           the rem scale re-layout; keeps --sp-vh (the real visible height) for the CSS.
 //   fullscreen              { supported(), active(), toggle(), exit() }: Fullscreen API with the webkit-prefixed
-//                           variant (iPadOS / older Safari); iPhone Safari has no element fullscreen → unsupported and the
-//                           button hides. Android: after entering, the orientation is locked to landscape when allowed.
-//   FullscreenButton        HUD / title button (hidden where unsupported), follows fullscreenchange.
+//                           variant (iPadOS / older Safari). Android: after entering, the orientation is locked to
+//                           landscape when allowed.
+//   FullscreenButton        HUD / title button, follows fullscreenchange. iOS/iPadOS without element fullscreen opens
+//                           Home Screen steps (Safari → 添加到主屏幕); already standalone needs no button.
+//   iosKind / fullscreenAction / fullscreenGuideDialog
+//                           which copy that button shows. iPad (including iPadOS desktop mode) is not titled as iPhone
+//                           and is not told to turn a phone sideways.
 //   useScreenWakeLock(active) screen wake lock while active and visible, restored on foreground and released on cleanup.
 //   long-press              a still touch of LONG_PRESS_MS on a DOM control → a synthetic `contextmenu` (= detail) when
 //                           the browser sends none (iOS Safari); when a handler took it (preventDefault: detail card,
@@ -22,7 +26,7 @@
 
 import { useEffect, useState } from '../../vendor/hooks.module.js';
 import { pwaInstall } from '../pwa.js';
-import { html, Icon, Button, alertDialog, closeAllDialogs, confirmDialog } from './components.js';
+import { html, Icon, Button, alertDialog } from './components.js';
 import { t } from '../../../shared/i18n.js';
 
 /** A touch held this long without moving opens the detail (contextmenu) on DOM controls. */
@@ -241,140 +245,114 @@ export function useFullscreen() {
   return on;
 }
 
-/** Fullscreen toggle (hidden where the browser has no element fullscreen, e.g. iPhone Safari). */
+/**
+ * iPhone-sized iOS (including iPod touch) or iPad. null off iOS/iPadOS.
+ * iPadOS 13+ reports a desktop Mac identity; `isIOS` already treats that as iPadOS, so the wording does too.
+ * @param {any} [win]
+ * @returns {'iphone'|'ipad'|null}
+ */
+export function iosKind(win = globalThis) {
+  if (!isIOS(win)) return null;
+  const nav = win.navigator || {};
+  const ua = nav.userAgent || '';
+  if (/iPad/.test(ua) || nav.platform === 'MacIntel' || /Macintosh/.test(ua)) return 'ipad';
+  return 'iphone';
+}
+
+/**
+ * What the fullscreen control does on this browser.
+ * 'native': the Fullscreen API toggle. 'guide': Safari Home Screen steps. null: hide the button
+ * (no element fullscreen, and either this is not iOS/iPadOS or the window is already standalone).
+ * [ASSUMED] the existing fullscreen control is also the installation-guidance entry (issue #413).
+ * Detection of fullscreen and standalone stays in `detectFeatures`; `iosKind` only picks the guide.
+ * @param {any} [win]
+ * @returns {'native'|'guide'|null}
+ */
+export function fullscreenAction(win = globalThis) {
+  const features = detectFeatures(win);
+  if (features.fullscreen) return 'native';
+  if (iosKind(win) && !features.standalone) return 'guide';
+  return null;
+}
+
+/**
+ * Label, pressed state and popup flag for the control. `active` is the Fullscreen API state.
+ * A guide button is not a toggle: no aria-pressed, aria-haspopup=dialog.
+ * @param {'native'|'guide'|null} action
+ * @param {boolean} [active]
+ * @returns {{ guide: boolean, label: string, pressed: string|undefined, popup: string|undefined, icon: string }|null}
+ */
+export function fullscreenButtonView(action, active = false) {
+  if (!action) return null;
+  const guide = action === 'guide';
+  const on = !guide && !!active;
+  return {
+    guide,
+    label: on ? t('退出全屏') : t('全屏'),
+    pressed: guide ? undefined : (on ? 'true' : 'false'),
+    popup: guide ? 'dialog' : undefined,
+    icon: on ? 'collapse' : 'expand',
+  };
+}
+
+/**
+ * Alert options for the Home Screen steps. iPad copy never says 「横置手机」 and is not titled only 「iPhone」.
+ * Chrome (CriOS) and Firefox (FxiOS) get the same steps; the first step tells them to open Safari.
+ * [ASSUMED] one shared guide is enough for Safari and for other iOS browsers. 「横置平板」 is our iPad wording.
+ * @param {any} [win]
+ */
+export function fullscreenGuideDialog(win = globalThis) {
+  const pad = iosKind(win) === 'ipad';
+  const intro = pad
+    ? t('iPad 需从主屏幕打开游戏，才能隐藏浏览器工具栏。')
+    : t('iPhone 需从主屏幕打开游戏，才能隐藏浏览器工具栏。');
+  const last = pad
+    ? t('点击“添加”，再从主屏幕打开游戏并横置平板。')
+    : t('点击“添加”，再从主屏幕打开游戏并横置手机。');
+  const steps = [
+    t('用 Safari 打开本站，点击浏览器的分享按钮。'),
+    t('选择“添加到主屏幕”；若出现“作为网页 App 打开”，请保持开启。'),
+    last,
+  ];
+  return {
+    title: pad ? t('iPad 全屏') : t('iPhone 全屏'),
+    okText: t('关闭'),
+    micro: 'FULLSCREEN',
+    text: html`<div class="modal__text">
+      <p>${intro}</p>
+      <ol>
+        <li>${steps[0]}</li>
+        <li>${steps[1]}</li>
+        <li>${steps[2]}</li>
+      </ol>
+    </div>`,
+  };
+}
+
+/** Fullscreen toggle. Without element fullscreen on iOS/iPadOS, opens the Home Screen guide instead of hiding. */
 export function FullscreenButton({ class: cls = '' }) {
   const on = useFullscreen();
-  const [ok] = useState(() => fullscreen.supported());
-  if (!ok) return null;
-  const label = on ? t('退出全屏') : t('全屏');
-  return html`<button type="button" class=${`fsbtn tapx ${cls}`} aria-label=${label} title=${label} aria-pressed=${on ? 'true' : 'false'}
-      onClick=${() => fullscreen.toggle()}>
-    <${Icon} name=${on ? 'collapse' : 'expand'} />
+  const [action] = useState(() => fullscreenAction());
+  const view = fullscreenButtonView(action, on);
+  if (!view) return null;
+  const enter = () => (view.guide ? alertDialog(fullscreenGuideDialog()) : fullscreen.toggle());
+  return html`<button type="button" class=${`fsbtn tapx ${cls}`} aria-label=${view.label} title=${view.label}
+      aria-pressed=${view.pressed} aria-haspopup=${view.popup} onClick=${enter}>
+    <${Icon} name=${view.icon} />
   </button>`;
 }
 
 /**
- * This server's installable origin: the domain its TLS certificate is issued for. An IP origin is never offered an
- * install (the certificate does not match, so the browser does not treat the page as installable), which is why the
- * guidance below names this origin. Server specific: change it together with the domain.
- */
-export const PWA_ORIGIN = 'https://twcy.antu.fun:34671';
-
-/** True when this page IS the installed app (the manifest's `display`, or iOS' `navigator.standalone`). */
-function runningAsInstalledApp(win = globalThis.window) {
-  return !!win?.navigator?.standalone
-    || !!win?.matchMedia?.('(display-mode: standalone), (display-mode: fullscreen)')?.matches;
-}
-
-/** An IP literal (v4 or v6) rather than a domain name — the case that can never be offered an install. */
-function hostnameIsIp(host = globalThis.location?.hostname || '') {
-  return /^[\d.]+$/.test(host) || host.includes(':');
-}
-
-/**
- * The live line the dialog shows instead of a guess: secure context, whether this browser can issue an install offer
- * at all, whether /sw.js is registered, the manifest link and the origin. Diagnostic output, not interface text, so it
- * is not translated — the server owner reads it.
- */
-function PwaDiag() {
-  const [line, setLine] = useState('…');
-  const [note, setNote] = useState(null);   // set once 复制诊断信息 was tried: its result, or the fallback message
-  const [related, setRelated] = useState(-1);   // the browser's own answer: how many apps of this page it has installed
-  useEffect(() => {
-    let on = true;
-    (async () => {
-      let sw = 'none';
-      try {
-        const reg = await globalThis.navigator?.serviceWorker?.getRegistration?.();
-        sw = !reg ? 'none' : reg.active ? 'active' : reg.waiting ? 'waiting' : reg.installing ? 'installing' : 'idle';
-      } catch { sw = 'error'; }
-      // -1 when this browser has no such API; 1 means the origin is already an installed app, which is why it is
-      // never offered an install again.
-      let rel = -1;
-      try {
-        const list = await globalThis.navigator?.getInstalledRelatedApps?.();
-        rel = Array.isArray(list) ? list.length : -1;
-      } catch { rel = -1; }
-      if (!on) return;
-      setRelated(rel);
-      setLine([
-        `secure=${globalThis.isSecureContext === true}`,
-        `offer=${'BeforeInstallPromptEvent' in globalThis ? 'supported' : 'unsupported'}`,
-        `sw=${sw}`,
-        `manifest=${globalThis.document?.querySelector?.('link[rel="manifest"]')?.getAttribute('href') || 'missing'}`,
-        `origin=${globalThis.location?.origin}`,
-        `installed=${rel < 0 ? 'unknown' : rel}`,
-      ].join(' · '));
-    })();
-    return () => { on = false; };
-  }, []);
-  const copy = () => {
-    const clip = globalThis.navigator?.clipboard;
-    const fail = () => setNote({ text: t('无法写入剪贴板，请手动复制下面的内容'), manual: true });
-    if (typeof clip?.writeText !== 'function') { fail(); return; }
-    try { clip.writeText(line).then(() => setNote({ text: t('已复制到剪贴板') }), fail); } catch { fail(); }
-  };
-  return html`<div>
-    <p class="modal__text">
-      <code>${line}</code>
-      {' '}<${Button} variant="ghost" size="sm" icon="copy" onClick=${copy}>${t('复制诊断信息')}<//>
-      ${note ? html`<br /><span>${note.text}</span>` : null}
-      ${note?.manual ? html`<br /><textarea rows="3" readonly value=${line} onFocus=${(e) => e.currentTarget.select()}></textarea>` : null}
-    </p>
-    ${related > 0 ? html`<p class="modal__text">${t('这个浏览器已经把本页面安装为应用了：请到应用列表（Edge 是 edge://apps）里打开它，不需要再安装一次。')}</p>` : null}
-  </div>`;
-}
-
-/**
- * What a browser that sent no `beforeinstallprompt` gets instead of a silent no-op (ui/components.js DialogHost,
- * mounted once by main.js). Chromium issues the offer only once the visitor has interacted with the page, so this
- * keeps listening while the dialog is open and installs without a second click; an IP origin is additionally offered
- * the installable domain, because its certificate never lets the browser offer one at all.
- */
-export function explainPwaInstall() {
-  const ip = hostnameIsIp();
-  const text = html`<div class="selectable">
-    <p class="modal__text">${ip ? t('你正在用 IP 地址访问，浏览器不会允许安装。') : t('浏览器没有发出安装邀请。')}</p>
-    ${ip ? html`<p class="modal__text">${t('改用域名打开本页面后即可一键安装：')}<br /><code>${PWA_ORIGIN}</code></p>` : null}
-    <p class="modal__text">${'BeforeInstallPromptEvent' in globalThis
-      ? t('正在等待浏览器发出安装邀请，收到后会自动开始安装。')
-      : t('这个浏览器不会发出安装邀请（非 Chromium 内核，或被浏览器设置禁用）。')}</p>
-    <p class="modal__text">${t('手动安装：电脑点地址栏右侧的安装图标，或在菜单（⋯ / ⋮）里找「应用 → 安装此网站为应用」；手机 Chrome 点 ⋮ → 安装应用 / 添加到主屏幕。')}</p>
-    <${PwaDiag} />
-  </div>`;
-  // The offer usually lands only after this very click: catch it for a while and go straight to the native install.
-  let off = () => {};
-  const deadline = setTimeout(() => off(), 20000);
-  off = pwaInstall.subscribe((ok) => {
-    if (!ok) return;
-    clearTimeout(deadline);
-    off();
-    closeAllDialogs();
-    void pwaInstall.request();
-  });
-  if (!ip) { alertDialog({ title: t('添加到桌面'), micro: 'INSTALL', text, okText: t('关闭') }); return; }
-  confirmDialog({ title: t('添加到桌面'), micro: 'INSTALL', text, okText: t('用域名打开'), cancelText: t('关闭') })
-    .then((ok) => { if (ok) { clearTimeout(deadline); off(); globalThis.location.assign(`${PWA_ORIGIN}/`); } }, () => {});
-}
-
-/**
- * Always on the page: one obvious entry point. A browser that sent an install offer installs in one click; any other
- * one gets explainPwaInstall. Only the installed app itself hides the button.
+ * Only a browser-issued install offer shows a button; installed and unsupported environments stay quiet.
  * `square`: the glyph alone (the lobby's top bar, beside ⚙ / 📖), the name stays title / aria-label.
- * `foot`: an outlined footer chip matching 公告 / 本服务器安装了 N 个插件 (the title footer).
  */
-export function PwaInstallButton({ class: cls = '', size = 'sm', square = false, foot = false }) {
+export function PwaInstallButton({ class: cls = '', size = 'sm', square = false }) {
   const [available, setAvailable] = useState(pwaInstall.available);
-  const [isApp] = useState(runningAsInstalledApp);
   useEffect(() => pwaInstall.subscribe(setAvailable), []);
-  if (isApp) return null;
-  const onClick = () => { if (available) pwaInstall.request(); else explainPwaInstall(); };
-  // foot: the title-footer chip, styled exactly like its neighbours 公告 / 本服务器安装了 N 个插件 (title.css .title-pwa-foot)
-  if (foot) return html`<button type="button" class=${`title-pwa-foot tapx ${cls}`.trim()} data-testid="pwa-install"
-    title=${t('添加到桌面')} aria-label=${t('添加到桌面')} onClick=${onClick}><${Icon} name="homePlus" />${t('添加到桌面')}</button>`;
+  if (!available) return null;
   return html`<${Button} variant="secondary" size=${size} icon="homePlus" square=${square} class=${cls}
     title=${t('添加到桌面')} aria-label=${t('添加到桌面')}
-    data-testid="pwa-install" onClick=${onClick}>${square ? null : t('添加到桌面')}<//>`;
+    data-testid="pwa-install" onClick=${() => pwaInstall.request()}>${square ? null : t('添加到桌面')}<//>`;
 }
 
 export function updateRotateHintPwaI18n(doc = globalThis.document) {

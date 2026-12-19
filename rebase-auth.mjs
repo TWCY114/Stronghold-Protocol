@@ -195,14 +195,14 @@ hook('server/match/host/proxy.js',
   `  /** [auth-fork] admin live-match editing (state / funds / round), forwarded to the worker's Match.adminEdit. */\n  adminEdit(playerId, cmd, args) { return this._request('adminEdit', [playerId, cmd, args || {}]); }\n`);
 
 // ---- public/js/ui/device.js: fork install origin (original game's port → fork's port) ------------------------------
-hook('public/js/ui/device.js',
-  `export const PWA_ORIGIN = 'https://twcy.antu.fun:34673';\n`,
-  `export const PWA_ORIGIN = 'https://twcy.antu.fun:34671';\n`, { mode: 'replace' });
+// Retired in 0.4.2: upstream moved the install flow to public/js/pwa.js and dropped the hard-coded PWA_ORIGIN
+// (the iOS "open this page by domain" guide is gone). Nothing to retarget — the fork no longer pins an origin.
 
 // ---- public/js/ui/gameLogic/settings.js: fork default 作战统计 on (fresh origins get the DPS/HPS panel) --------------
+// 0.4.2 added watchDuringBattle between combatMetrics and prepDeployFold on the same one-line DEFAULT_SETTINGS.
 hook('public/js/ui/gameLogic/settings.js',
-  `bondTimers: false, combatMetrics: false, prepDeployFold: true,`,
-  `bondTimers: false, combatMetrics: true, prepDeployFold: true,`, { mode: 'replace' });
+  `bondTimers: false, combatMetrics: false, watchDuringBattle: false,`,
+  `bondTimers: false, combatMetrics: true, watchDuringBattle: false,`, { mode: 'replace' });
 
 // ---- public/css/screens/title.css: [auth-fork] keep the conn row (incl. fullscreen) on ONE line ---------------------
 hook('public/css/screens/title.css',
@@ -222,8 +222,9 @@ hook('public/js/ui/components.js',
   { mode: 'replace' });
 
 // ---- public/js/screens/room.js: [friend-invite] 邀请 opens the online-friends picker --------------------------------
+// 0.4.2 added AI_LAST_PREF to the same lobby.js import line.
 hook('public/js/screens/room.js',
-  `import { difficultyInfo, modeInfo, ProtocolSelect } from './lobby.js';\n`,
+  `import { AI_LAST_PREF, difficultyInfo, modeInfo, ProtocolSelect } from './lobby.js';\n`,
   `import { openFriendInvite } from '../chat/friends.js'; // [friend-invite]\n`);
 hook('public/js/screens/room.js',
   `          ? html\`<button type="button" class="rseat__invite" onClick=\${onInvite} title=\${t('复制同盟密钥以邀请队友')}>\n              <span class="rseat__plus" aria-hidden="true"></span><b>\${t('邀请')}</b><small>\${t('复制同盟密钥以邀请队友')}</small></button>\``,
@@ -243,6 +244,11 @@ for (const [pack, copyLine, add] of [
   ['zh-TW', `  "复制同盟密钥以邀请队友": "複製同盟密鑰以邀請隊友",\n`, `  "邀请在线好友或复制密钥": "邀請在線好友或複製密鑰",\n  "邀请在线好友": "邀請在線好友",\n  "邀请好友": "邀請好友",\n`],
 ]) hook(`public/i18n/${pack}.json`, copyLine, add);
 
+// ---- package.json: [auth-fork] load spplus.env (PORT/SMTP) before the server boots --------------------------------
+hook('package.json',
+  `"start": "node server/index.js",`,
+  `"start": "node --env-file-if-exists=spplus.env server/index.js",`, { mode: 'replace' });
+
 console.log(`\n钩子: 新打 ${applied}, 已存在跳过 ${skipped}, 失败 ${failed}`);
 if (failed) { console.error('有锚点失败：官方重构了钩子宿主，请人工适配后重跑。'); process.exit(1); }
 
@@ -261,6 +267,10 @@ const check = [...touched,
   'shot-admin.mjs', 'test-auth.mjs', 'test-chat.mjs', 'test-token-auth.mjs', 'test-account-plus.mjs'];
 let bad = 0;
 for (const rel of check) {
+  if (rel.endsWith('.json')) {
+    try { JSON.parse(readFileSync(join(ROOT, rel), 'utf8')); } catch (e) { bad++; console.error(`✗ JSON ${rel}\n${e.message}`); }
+    continue;
+  }
   const r = spawnSync(process.execPath, ['--check', join(ROOT, rel)], { encoding: 'utf8' });
   if (r.status !== 0) { bad++; console.error(`✗ 语法 ${rel}\n${r.stderr}`); }
 }
